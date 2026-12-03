@@ -172,7 +172,7 @@ def _cli_subparsers() -> dict[str, argparse.ArgumentParser]:
 
 
 def test_every_cli_subcommand_is_reachable() -> None:
-    """The GUI offers every subcommand except the one that launches it.
+    """The GUI offers every protocol operation.
 
     This is the check that keeps the front end honest. A subcommand added to
     the CLI and not described in ``gui.commands`` is unreachable from the GUI,
@@ -183,9 +183,8 @@ def test_every_cli_subcommand_is_reachable() -> None:
     None
     """
     exposed = {command.argv[0] for command in command_specs()}
-    # "gui" is excluded on purpose: running it from inside itself would nest a
-    # second server inside the first.
-    assert set(_cli_subparsers()) - {"gui"} == exposed
+    # Both server commands have their own launchers and client lifecycles.
+    assert set(_cli_subparsers()) - {"gui", "mcp"} == exposed
 
 
 def test_vocab_actions_are_all_exposed() -> None:

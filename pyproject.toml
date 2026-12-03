@@ -25,6 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.26,<2"]
 ocr = ["pytesseract>=0.3.10", "pillow>=9.0"]
 test = ["pytest>=7", "pytesseract>=0.3.10", "pillow>=9.0"]
 dev = [

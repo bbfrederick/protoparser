@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
 from . import __version__, paths, timing
 from .analysis import address
-from .analysis.diff import diff_protocols, diff_scans, normalize_section, section_groups
+from .analysis.diff import diff_protocols, diff_scans, resolve_sections
 from .analysis.flatten import conflicts
 from .analysis.links import link_sets
 from .analysis.listing import build_listing, render_listing
@@ -37,6 +37,7 @@ from .pipeline import (
     parse_document,
 )
 from .profiles import REGISTRY
+from .protocol_io import load_export
 
 if TYPE_CHECKING:  # imported for annotations only -- reading an archive is
     # a heavier import than the PDF path needs, so it stays deferred at runtime.
@@ -219,6 +220,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="show the tool's version and exit",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    mcp_cmd = sub.add_parser("mcp", help="serve protocol tools over MCP stdio")
+    mcp_cmd.add_argument(
+        "--root",
+        action="append",
+        default=[],
+        metavar="NAME=DIR",
+        help="expose an input directory under an alias (repeatable)",
+    )
+    mcp_cmd.add_argument(
+        "--output-dir", metavar="DIR", help="enable archive review and export in this directory"
+    )
 
     diffusion_cmd = sub.add_parser(
         "diffusion", help="find embedded diffusion vectors and optionally export one table as DVS"
@@ -1508,29 +1521,6 @@ def _load_protocol(
         archive holds no protocol, or holds several and ``program`` names
         none of them.
     """
-    if path.lower().endswith(".json"):
-        with open(path, encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if isinstance(payload, dict) and (
-            "programs" in payload or payload.get("format") == "exar1"
-        ):
-            raise ValueError(
-                f"{path}: archive JSON is not a parsed protocol document. "
-                "Use the original .exar1 file instead, with --program to select "
-                "a protocol (--left-program/--right-program for diff)."
-            )
-        if not isinstance(payload, dict) or not isinstance(payload.get("scans"), list):
-            raise ValueError(f"{path}: expected a parsed protocol JSON object with a scans list")
-        if any(not isinstance(scan, dict) for scan in payload["scans"]):
-            raise ValueError(f"{path}: every entry in scans must be a scan object")
-        if need_flat:
-            for scan in payload.get("scans", []):
-                if "flat" not in scan:
-                    raise ValueError(
-                        f"{path} was written with --no-flatten; "
-                        "this command needs the flattened view"
-                    )
-        return payload
     if path.lower().endswith(EXAR_SUFFIX):
         from .analysis import archive_view
 
@@ -1538,8 +1528,7 @@ def _load_protocol(
         return archive_view.as_protocol(
             archive, _select_program(archive, program, path), path, include_flat=need_flat
         )
-    result = parse_document(path, ParseOptions(version=version))
-    return result.protocol.to_dict(include_flat=True)
+    return load_export(path, version, need_flat=need_flat)
 
 
 def _read_archive(path: str) -> "Archive":
@@ -2296,55 +2285,6 @@ def _run_sequences(args: argparse.Namespace) -> int:
     return 0
 
 
-def _section_filter(requested: Sequence[str] | None, *protocols: Mapping) -> list[str] | None:
-    """Resolve ``--filter`` against the sections these files actually print.
-
-    Validating against the loaded files rather than a fixed list keeps the
-    error message honest as releases come and go: VB17A prints ``Angio`` and
-    ``Perf`` where XA60 prints neither, so what can be asked for depends on
-    what is being compared.
-
-    Parameters
-    ----------
-    requested : sequence of str or None
-        The raw option values, each possibly a comma-separated list.
-    *protocols : mapping
-        The loaded protocols whose sections bound the request.
-
-    Returns
-    -------
-    list of str or None
-        Normalized card names in the order asked for, without repeats, or
-        ``None`` when no filter was requested.
-
-    Raises
-    ------
-    ValueError
-        If a name matches no section in any of the protocols.
-    """
-    if not requested:
-        return None
-    available: list[str] = []
-    for protocol in protocols:
-        for name in section_groups(protocol):
-            if name not in available:
-                available.append(name)
-
-    wanted: list[str] = []
-    for value in requested:
-        for part in value.split(","):
-            name = normalize_section(part)
-            if not name:
-                continue
-            if name not in available:
-                raise ValueError(
-                    f"no section named {name!r}; these files have: " + ", ".join(sorted(available))
-                )
-            if name not in wanted:
-                wanted.append(name)
-    return wanted
-
-
 def _run_diff(args: argparse.Namespace) -> int:
     """Run the ``diff`` subcommand.
 
@@ -2429,7 +2369,7 @@ def _run_diff(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        sections = _section_filter(args.sections, left, right)
+        sections = resolve_sections(args.sections, left, right)
     except ValueError as exc:
         print(f"{exc}", file=sys.stderr)
         return 1
@@ -3471,6 +3411,21 @@ def _dispatch(args: argparse.Namespace) -> int:
     int
         The subcommand's exit status, as :func:`main` documents.
     """
+    if args.command == "mcp":
+        try:
+            from .mcp_server import serve
+        except ModuleNotFoundError as exc:
+            if (exc.name or "").partition(".")[0] != "mcp":
+                raise
+            print("Install siemens-protocol[mcp] to run spt mcp.", file=sys.stderr)
+            return 1
+        try:
+            serve(args.root, args.output_dir)
+        except (OSError, ValueError) as exc:
+            print(f"spt mcp: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
     if args.command == "versions":
         return _list_versions()
 

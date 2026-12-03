@@ -39,14 +39,14 @@ def _archive(value: Archive | str | Path) -> Archive:
     return value if isinstance(value, Archive) else read(str(value))
 
 
-def _program(archive: Archive, selector: str | None) -> Program:
+def _program(archive: Archive, selector: Program | str | None) -> Program:
     """Require an unambiguous program, including when names repeat.
 
     Parameters
     ----------
     archive : Archive
         Archive containing the program.
-    selector : str or None
+    selector : Program or str or None
         Qualified address, or omitted for a sole program.
 
     Returns
@@ -54,6 +54,8 @@ def _program(archive: Archive, selector: str | None) -> Program:
     Program
         Selected program.
     """
+    if isinstance(selector, Program):
+        return selector
     if selector is None and len(archive.programs) == 1:
         return archive.programs[0]
     return address.resolve(
@@ -64,14 +66,16 @@ def _program(archive: Archive, selector: str | None) -> Program:
     )
 
 
-def checklist(archive: Archive | str | Path, program: str | None = None) -> list[dict[str, Any]]:
+def checklist(
+    archive: Archive | str | Path, program: Program | str | None = None
+) -> list[dict[str, Any]]:
     """Create console-observation records bound to scan order and sequences.
 
     Parameters
     ----------
     archive : Archive or str or Path
         Submitted archive.
-    program : str or None, optional
+    program : Program or str or None, optional
         Program address; required for multi-program inputs.
 
     Returns
@@ -365,8 +369,8 @@ def compare(
     sent: Archive | str | Path,
     returned: Archive | str | Path,
     *,
-    sent_program: str | None = None,
-    returned_program: str | None = None,
+    sent_program: Program | str | None = None,
+    returned_program: Program | str | None = None,
     observations: Sequence[Mapping[str, Any]] | None = None,
     allow_derived: bool = False,
 ) -> dict[str, Any]:
@@ -376,7 +380,7 @@ def compare(
     ----------
     sent, returned : Archive or str or Path
         Submitted file and scanner re-export, not a donor and edited file.
-    sent_program, returned_program : str or None, optional
+    sent_program, returned_program : Program or str or None, optional
         Explicit program addresses when either archive has several programs.
     observations : sequence of mapping or None, optional
         Completed records from :func:`checklist`, bound to submitted step
@@ -439,7 +443,7 @@ def compare(
             derived.append(difference)
         else:
             changed.append(difference)
-    records = checklist(a, sent_program)
+    records = checklist(a, ap)
     expected = {r["step_index"]: r for r in records}
     seen = set()
     for item in observations or ():

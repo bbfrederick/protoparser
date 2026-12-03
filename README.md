@@ -2287,3 +2287,59 @@ scanner trials of copied and assembled protocols, more characterized UI mappings
 release-aware glossary support, runtime copy-link characterization, and genuine
 VE11C/XA30 archive fixtures. See [TODO.md](TODO.md) for the current priorities and
 the distinction between implemented features and outstanding validation.
+
+## Local MCP server
+
+Install the optional SDK with `pip install 'siemens-protocol[mcp]'`. From a
+source checkout, use `pip install '.[mcp]'`. Configure a stdio MCP client to
+launch the installed `spt` executable. For clients that use an `mcpServers`
+configuration, an example is
+
+```json
+{
+  "mcpServers": {
+    "siemens-protocol": {
+      "command": "/absolute/path/to/spt",
+      "args": ["mcp", "--root", "protocols=/absolute/path/to/protocols"]
+    }
+  }
+}
+```
+
+Repeat `--root NAME=DIR` to expose additional input directories. Use
+operator-controlled directories and keep them stable while the client is
+connected. The server discovers PDFs and archives. To read a parsed protocol
+JSON file or a custom check policy, supply its relative path explicitly.
+
+1. Call `list_inputs` to get file references such as
+   `{"root":"protocols","path":"Potpourri_P1.exar1"}`.
+2. Call `inspect_archive` for exact program path components, then pass the
+   file and program to `inspect_protocol`. The inventory shows acquisition
+   indices and, for archives, step indices that include pauses. Use either
+   index to resolve duplicate scan names. Search and glossary tools accept
+   the package's [JSON query expressions](#searching-across-protocol-files).
+3. Use `validate_archive` for offline findings and the scanner observation
+   checklist. Use `compare_scanner_return` with the submitted and re-exported
+   archives and completed observation records. Place copies of both files in
+   an input root to make them available to the comparison.
+
+Collections accept a `page` object with `offset` and `limit`. Use each
+collection's `next_offset` for subsequent requests. The default page size is
+20 and the maximum is 100. Run the same query against stable inputs while
+paging.
+
+For XA60 writes, add `--output-dir /absolute/path/to/candidates` to the
+client arguments. Create the directory ahead of time, outside and separate
+from every input root. This enables `review_archive_change` and
+`export_archive`. Review accepts a `change` object of kind `patch`,
+`assemble`, or `extract`. A patch requires an explicit scan selector or
+parameter predicate. Assembly uses the [ordered operations](#editing-and-assembling-xa60-archives)
+with donor aliases mapped to MCP file references. Extraction takes a list of
+exact program paths.
+
+Check the manifest, then pass the returned `review_id` and a new `.exar1`
+basename to `export_archive`. The SHA-256 identifies the exact staged archive.
+Reviews expire after 30 minutes or when the server exits. Each successful
+export consumes its review. The MCP client controls human approval for
+export. Offline validation reports supported checks, and scanner acceptance
+requires console observations and representative acquisition tests.

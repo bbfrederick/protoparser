@@ -145,6 +145,55 @@ def section_groups(protocol: Mapping) -> list[str]:
     return [HEADER_SECTION, *sorted(names)]
 
 
+def resolve_sections(requested: Sequence[str] | None, *protocols: Mapping) -> list[str] | None:
+    """Resolve requested sections against the sections these files actually print.
+
+    Validating against the loaded files rather than a fixed list keeps the
+    error message honest as releases come and go: VB17A prints ``Angio`` and
+    ``Perf`` where XA60 prints neither, so what can be asked for depends on
+    what is being compared.
+
+    Parameters
+    ----------
+    requested : sequence of str or None
+        The raw option values, each possibly a comma-separated list.
+    *protocols : mapping
+        The loaded protocols whose sections bound the request.
+
+    Returns
+    -------
+    list of str or None
+        Normalized card names in the order asked for, without repeats, or
+        ``None`` when no filter was requested.
+
+    Raises
+    ------
+    ValueError
+        If a name matches no section in any of the protocols.
+    """
+    if not requested:
+        return None
+    available: list[str] = []
+    for protocol in protocols:
+        for name in section_groups(protocol):
+            if name not in available:
+                available.append(name)
+
+    wanted: list[str] = []
+    for value in requested:
+        for part in value.split(","):
+            name = normalize_section(part)
+            if not name:
+                continue
+            if name not in available:
+                raise ValueError(
+                    f"no section named {name!r}; these files have: " + ", ".join(sorted(available))
+                )
+            if name not in wanted:
+                wanted.append(name)
+    return wanted
+
+
 def base_key(key: str) -> str:
     """Strip the repeat suffix from a key.
 

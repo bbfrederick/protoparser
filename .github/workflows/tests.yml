@@ -46,7 +46,7 @@ jobs:
         run: choco install --no-progress -y tesseract
 
       - name: Install
-        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,mcp]"
 
       # shell: bash matters here. A multi-line run block uses pwsh on Windows,
       # where a native command sets $LASTEXITCODE without halting the script,

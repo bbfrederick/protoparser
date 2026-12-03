@@ -166,6 +166,10 @@ def load_vocabulary(version: str, extra_dir: str | os.PathLike | None = None) ->
         If a dictionary file is present but malformed.
     """
     vocabulary = Vocabulary(version=version)
+    # The release can come from a protocol document or a remote caller. Treat it
+    # as a dictionary name so it cannot redirect file reads outside the catalogs.
+    if not isinstance(version, str) or any(char in version for char in "/\\:\0"):
+        return vocabulary
     for directory in (VOCABULARY_DIR, Path(extra_dir) if extra_dir else None):
         if directory is None:
             continue

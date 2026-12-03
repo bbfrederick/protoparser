@@ -694,3 +694,10 @@ def test_cli_vocab_suggest_still_refuses_an_unnamed_backup() -> None:
         )
         == 1
     )
+
+
+def test_release_is_a_catalog_name(tmp_path):
+    """An untrusted release name cannot select a JSON file by path."""
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"aliases": {"Private Label": "private_label"}}', encoding="utf-8")
+    assert not load_vocabulary(str(outside.with_suffix(""))).aliases
