@@ -261,6 +261,8 @@ folder layout below also gives the test harness a ground-truth label per file.
     test_*.py
   skill/
     SKILL.md            # lets Claude use the tool as a skill
+  skill-mcp/
+    SKILL.md            # how an agent drives the `spt mcp` server's tools
 ```
 
 ## Command line interface
@@ -346,6 +348,12 @@ A `skill/SKILL.md` describes when to reach for the tool (any Siemens protocol
 PDF) and how to call the CLI, sitting next to the installed script. Once the
 skill is in the Claude skills directory, handing Claude a protocol PDF triggers
 the parser and returns the JSON.
+
+`skill-mcp/SKILL.md` (`siemens-protocol-mcp`) is its counterpart for the MCP
+server: the tools document their own arguments, so the skill covers what a
+schema cannot -- the order to call them in, that results are paged windows,
+that a printout and an archive answer different questions, and that a writer
+refusal is reported rather than worked around.
 
 ## Diff command
 

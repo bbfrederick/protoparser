@@ -2306,6 +2306,11 @@ configuration, an example is
 }
 ```
 
+For Claude, the [`skill-mcp/`](skill-mcp/SKILL.md) skill teaches an agent
+to use these tools well -- call order, paging, printout versus archive, and
+the review-then-export flow. Copy the folder into your skills directory (for
+Claude Code, `~/.claude/skills/siemens-protocol-mcp/`).
+
 Repeat `--root NAME=DIR` to expose additional input directories. Use
 operator-controlled directories and keep them stable while the client is
 connected. The server discovers PDFs and archives. To read a parsed protocol
