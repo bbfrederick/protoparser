@@ -35,6 +35,10 @@ jobs:
         id: alternategitversion
         uses: codacy/git-version@2.9.0
         with:
+          # Without this the action asks GitHub's API for its latest release,
+          # unauthenticated; a rate-limited answer yields "null" and curl
+          # fails resolving it (exit 6). A pinned version downloads directly.
+          tool-version: '2.9.0'
           release-branch: 'main'
           prefix: 'v'
 
