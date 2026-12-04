@@ -171,7 +171,7 @@ def protocol_findings(protocol: Protocol) -> tuple[list[Finding], int]:
             or m.sign_from
             or (m.sequences and sequence not in m.sequences)
             or (m.builds and build not in m.builds)
-            or (m.when and table.get(m.when[0]) != m.when[1])
+            or not mappings.gates_hold(m, table.get)
         ):
             continue
         if "[*]" in m.ascconv_key:

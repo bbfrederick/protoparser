@@ -14,14 +14,16 @@ of a flags word no label claims.
 
 from __future__ import annotations
 
+import os
 import re
+from typing import Callable
 
 import pytest
 
-from conftest import find_exar, requires_exar
+from conftest import EXAR_PROTOCOL_FILES, find_exar, requires_exar
 from siemens_protocol import exar
 from siemens_protocol.analysis import archive_view
-from siemens_protocol.analysis.generate import mappings, probe
+from siemens_protocol.analysis.generate import build, mappings, probe
 from siemens_protocol.exar import ascconv
 from siemens_protocol.exar import inspect as ins
 from siemens_protocol.exar.archive import Protocol, Step
@@ -280,3 +282,165 @@ def test_a_coded_choice_in_the_preview_reads_as_the_card_prints_it() -> None:
     assert scan["flat"]["AutoAlign"]["conflict"] is False
     # A plain number keeps the console's spelling, unit included.
     assert scan["sections"]["Preview"]["TR"] == raw["TR"]
+
+
+def _echo_rows(protocol: Protocol) -> dict[str, set[str]]:
+    """The later-echo labels each reconstructed card shows for a protocol.
+
+    Parameters
+    ----------
+    protocol : Protocol
+        The protocol to read.
+
+    Returns
+    -------
+    dict
+        Card title to the ``TE 2``..``TE 4`` labels it carries, for the two
+        cards a printout puts echo times on.
+    """
+    cards = archive_view.card_view(protocol, archive_view.legible_preview(protocol))
+    wanted = {"TE 2", "TE 3", "TE 4"}
+    return {
+        title: set(cards.get(title, {})) & wanted for title in ("Routine", "Contrast - Common")
+    }
+
+
+@requires_exar
+def test_an_unused_echo_slot_is_not_shown_as_a_printed_echo_time() -> None:
+    """``TE n`` appears on the cards only when the scan acquires that echo.
+
+    The console fills the unused ``alTE[]`` slots of a single-echo scan with
+    a placeholder -- ``1000``, one millisecond, on this CMRR BOLD -- and the
+    printout prints only ``TE``. Decoding every slot put ``TE 2``..``TE 4`` =
+    ``1`` on Routine and Contrast, rows no printout of this scan has, and an
+    agent reading the view took them for real echo times. ``lContrasts`` is
+    what says how many echoes there are; the four-echo scan in the same
+    export still shows all of them, with their own values.
+
+    Returns
+    -------
+    None
+    """
+    single = _scan("Potpourri_P1.exar1", "Minn_CMRR_2.3mm_S8_rest_6min").protocol
+    assert ascconv.read_ascconv(single.xprotocol, "lContrasts") == "1"
+    assert ascconv.read_ascconv(single.xprotocol, "alTE[1]") == "1000", "fixture changed"
+    assert _echo_rows(single) == {"Routine": set(), "Contrast - Common": set()}
+    cards = archive_view.card_view(single, archive_view.legible_preview(single))
+    assert "TE" in cards["Routine"], "the echo the scan does acquire must stay"
+
+    multi = _scan("Potpourri_P1.exar1", "rfMRI REST ME PA XA60").protocol
+    assert ascconv.read_ascconv(multi.xprotocol, "lContrasts") == "4"
+    every = {"TE 2", "TE 3", "TE 4"}
+    assert _echo_rows(multi) == {"Routine": every, "Contrast - Common": every}
+    shown = archive_view.card_view(multi, archive_view.legible_preview(multi))["Routine"]
+    for echo in (2, 3, 4):
+        stored = float(ascconv.read_ascconv(multi.xprotocol, f"alTE[{echo - 1}]") or "nan")
+        assert float(shown[f"TE {echo}"]) == stored / 1000.0
+
+
+@requires_exar
+def test_an_unused_echo_slot_is_neither_written_nor_claimed() -> None:
+    """The gate holds for the writer and the raw residue as well as the cards.
+
+    On the single-echo scan ``TE 2`` resolves to nothing, with a reason that
+    names the echo count rather than a sequence build, and its placeholder
+    stays in the raw ASCCONV section, where it is a fact about the file
+    rather than a printed parameter. On the four-echo scan the writer
+    resolves it exactly as before.
+
+    Returns
+    -------
+    None
+    """
+    single = _scan("Potpourri_P1.exar1", "Minn_CMRR_2.3mm_S8_rest_6min").protocol
+    mapping, reason = mappings.resolve(single, "TE 2")
+    assert mapping is None
+    assert "lContrasts" in reason, reason
+    assert "alTE[1]" in archive_view.unlabelled_ascconv(single)
+
+    multi = _scan("Potpourri_P1.exar1", "rfMRI REST ME PA XA60").protocol
+    mapping, reason = mappings.resolve(multi, "TE 2")
+    assert mapping is not None and mapping.ascconv_key == "alTE[1]", reason
+    assert "alTE[1]" not in archive_view.unlabelled_ascconv(multi)
+
+
+@requires_exar
+def test_deelchand_semilaser_prints_its_echo_parts_with_one_contrast() -> None:
+    """The one sequence that prints ``TE 2`` and ``TE 3`` at ``lContrasts = 1``.
+
+    ``dkd_svs_sLASER`` prints ``TE 1``..``TE 3`` -- 8, 11 or 12, and 10 ms on
+    every corpus copy -- while storing a single contrast, so a bare echo-count
+    gate would hide readings its printout really has. Its own entries keep
+    them.
+
+    Returns
+    -------
+    None
+    """
+    step = _scan("CORPUS_CONSISTENT.exar1", "dkd_svs_sLASER").protocol
+    assert ascconv.sequence_of(step) == "dkd_svs_sLASER"
+    assert ascconv.read_ascconv(step.xprotocol, "lContrasts") == "1"
+    rows = archive_view.card_view(step, archive_view.legible_preview(step))["Routine"]
+    assert rows.get("TE 2") == "12" and rows.get("TE 3") == "10"
+    assert "TE 4" not in rows
+
+
+#: Archives with a printout of themselves beside them, which is what lets a
+#: reconstructed card be compared with a printed one.
+PRINTED_ARCHIVES = [
+    path for path, _v in EXAR_PROTOCOL_FILES if os.path.isfile(os.path.splitext(path)[0] + ".pdf")
+]
+
+
+def test_the_echo_row_sweep_has_printouts_to_compare_against() -> None:
+    """The per-archive sweep below is only as good as the pairs it finds.
+
+    An empty parameter list is reported as a skip, which reads like a pass,
+    so the list it is generated from is counted here.
+
+    Returns
+    -------
+    None
+    """
+    assert len(PRINTED_ARCHIVES) >= 20, f"::error::only {len(PRINTED_ARCHIVES)} printed archives"
+
+
+@pytest.mark.parametrize(
+    "archive_path", PRINTED_ARCHIVES, ids=[os.path.basename(p) for p in PRINTED_ARCHIVES]
+)
+def test_the_cards_show_a_later_echo_exactly_when_the_printout_does(
+    archive_path: str, parsed: Callable
+) -> None:
+    """Over every archive/printout pair, ``TE 2``..``TE 4`` agree on presence.
+
+    Checks the echo-count gate against what the console really prints rather
+    than against the rule it encodes, so a sequence printing echo rows on
+    some other basis -- as Deelchand's semi-LASER does -- fails here rather
+    than being hidden by a gate that looks right.
+
+    Parameters
+    ----------
+    archive_path : str
+        One archive with its printout beside it.
+    parsed : callable
+        Session-cached PDF parser.
+
+    Returns
+    -------
+    None
+    """
+    archive = exar.read(archive_path)
+    scans = parsed(os.path.splitext(archive_path)[0] + ".pdf").protocol.to_dict()["scans"]
+    steps = [step for step in archive.steps if step.runs_a_protocol]
+    wrong = []
+    for step, scan in build.pair_scans(steps, scans):
+        printed = {
+            key.split(" #")[0]
+            for params in (scan.get("sections") or {}).values()
+            for key in (params or {})
+        }
+        shown = set().union(*_echo_rows(step.protocol).values())
+        for label in ("TE 2", "TE 3", "TE 4"):
+            if (label in printed) != (label in shown):
+                wrong.append(f"{step.name}: {label} printed={label in printed}")
+    assert not wrong, "::error::" + "; ".join(wrong[:10])

@@ -1234,7 +1234,8 @@ def test_no_two_mappings_claim_the_same_ascconv_key() -> None:
     None
     """
     identity = [
-        (m.ascconv_key or m.preview_path, m.sequences, m.when, m.bit) for m in mappings.MAPPINGS
+        (m.ascconv_key or m.preview_path, m.sequences, m.when, m.at_least, m.bit)
+        for m in mappings.MAPPINGS
     ]
     assert len(identity) == len(set(identity))
 
