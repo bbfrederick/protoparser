@@ -173,6 +173,28 @@ must not be inferred from offline tests or the historical return files.
   zero workers for a run that has twelve. Ask the process tree instead:
   `ps ax -o pid,ppid,command | awk '$2=='<pytest pid>.
 
+### The MCP server (`spt mcp`)
+
+- **The schema is the agent's only documentation.** It never sees the README,
+  so every argument and every nested model field carries a `description`, and
+  queries are the typed `QueryModel` rather than a bare object.
+  `test_every_tool_argument_is_described_for_an_agent` walks `$defs` as well
+  as top-level arguments: checking only the top level passed while every
+  `ScanSelector` field was undescribed.
+- **The read cache is shared, so nothing that edits may use it.**
+  `Inputs.archive` and `Inputs.protocol` keep recent reads keyed on path,
+  mtime and size; documents are handed out as deep copies, archives are not.
+  `stage_change` and its donors therefore call `read` directly, because an
+  edit mutates the archive it is given. `Archive.programs` rebuilds every
+  program's running order per access (2.2 s on the whole-scanner export), so
+  `Inputs.programs` keeps the rows beside the archive they came from.
+- **`page` applies to one list.** `page_report` pages the chosen
+  `collection` and bounds the rest at `SIDE_LIMIT`; one window over every
+  list made a page of scans silently page away the warnings beside it.
+- **Every failure goes through `execute`.** FastMCP forwards `str(exc)` of
+  anything a handler lets escape, unredacted, so the last clause catches
+  `Exception`, logs the traceback to stderr and returns a redacted message.
+
 ### Run timings (`--debug-timings`)
 
 Any subcommand takes `--debug-timings`, before or after the subcommand, and

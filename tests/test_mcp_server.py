@@ -139,8 +139,9 @@ def test_review_and_publish_archive(tmp_path: Path) -> None:
             view="parameters",
             page={"limit": 1},
         )
-        assert parameters["flat"]["total"] > 1
-        assert len(parameters["flat"]["items"]) == 1
+        assert parameters["sections"]["total"] > 1
+        assert len(parameters["sections"]["items"]) == 1
+        assert "flat" not in parameters
         diff = await call(client, "compare_protocols", left=protocol, right=protocol)
         assert diff["substantive_count"] == 0
         assert (await call(client, "validate_archive", file=file, program=path, checklist=True))[
@@ -301,5 +302,215 @@ def test_concurrent_exports_exclusively_claim_destination(
         archive = tmp_path / "candidate.exar1"
         assert sha256(archive.read_bytes()).hexdigest() == outcomes[0]["sha256"]
         assert len(list(staging.iterdir())) == 1
+
+    anyio.run(check)
+
+
+def _schema_has_description(schema: dict, defs: dict) -> bool:
+    """Whether a property schema, or the model it references, is described."""
+    if "description" in schema:
+        return True
+    refs = [schema.get("$ref")] + [item.get("$ref") for item in schema.get("anyOf", [])]
+    return any(ref and "description" in defs[ref.rsplit("/", 1)[-1]] for ref in refs)
+
+
+def test_every_tool_argument_is_described_for_an_agent(tmp_path: Path) -> None:
+    """The schema is all an agent sees, so no argument may be a bare title."""
+    from typing import get_args
+
+    from siemens_protocol import mcp_server
+    from siemens_protocol.analysis.query import OPS
+
+    server = mcp_server.create_server({"data": tmp_path}, tmp_path / "out", tmp_path / "stage")
+
+    async def check():
+        tools = await server.list_tools()
+        assert {tool.name for tool in tools} >= {"review_archive_change", "export_archive"}
+        for tool in tools:
+            assert tool.description and "Parameters\n" not in tool.description, tool.name
+            defs = tool.inputSchema.get("$defs", {})
+            for name, schema in tool.inputSchema.get("properties", {}).items():
+                assert _schema_has_description(schema, defs), (tool.name, name)
+            for model, definition in defs.items():
+                for name, schema in definition.get("properties", {}).items():
+                    described = name == "kind" or _schema_has_description(schema, defs)
+                    assert described, (tool.name, model, name)
+        search = next(tool for tool in tools if tool.name == "search_scans")
+        defs = search.inputSchema["$defs"]
+        assert set(defs["QueryModel"]["properties"]) >= {"scan", "sequence", "where"}
+        assert set(defs["ParameterCondition"]["properties"]["op"]["enum"]) == set(OPS)
+
+    anyio.run(check)
+    assert set(get_args(mcp_server.OperatorName)) == set(OPS)
+
+
+def test_query_model_matches_the_package_query() -> None:
+    """A typed query converts to exactly what the package reads from JSON."""
+    from siemens_protocol.analysis.query import Query
+    from siemens_protocol.mcp_server import QueryModel
+
+    payload = {
+        "scan": "re:^Minn",
+        "where": {
+            "all": [
+                {"parameter": "tr", "op": ">=", "value": "500 ms"},
+                {"not": {"parameter": "te", "op": "state", "value": "missing"}},
+                {"any": [{"parameter": "tr", "op": "exists"}]},
+            ]
+        },
+    }
+    assert QueryModel.model_validate(payload).to_query() == Query.from_dict(payload)
+    with pytest.raises(ValueError, match="use region, exam"):
+        Query.from_dict({"bogus": 1})
+
+
+def test_only_the_chosen_collection_is_paged() -> None:
+    """Paging scans must not page away the warnings beside them."""
+    from siemens_protocol.mcp_server import SIDE_LIMIT, Page, ToolError, page_report
+
+    report = {
+        "scans": list(range(30)),
+        "warnings": list(range(5)),
+        "validation": {"findings": list(range(SIDE_LIMIT + 50)), "valid": True},
+        "count": 3,
+    }
+    default = page_report(report, Page(offset=20), None, "scans", ("validation",))
+    assert default["scans"]["items"] == list(range(20, 30))
+    assert default["warnings"] == {"items": list(range(5)), "total": 5, "next_offset": None}
+    assert default["validation"]["findings"]["next_offset"] == SIDE_LIMIT
+    assert default["count"] == 3
+    nested = page_report(
+        report, Page(offset=SIDE_LIMIT), "validation.findings", "scans", ("validation",)
+    )
+    assert nested["validation"]["findings"]["items"] == list(range(SIDE_LIMIT, SIDE_LIMIT + 20))
+    assert nested["scans"]["items"] == list(range(30))
+    with pytest.raises(ToolError, match="scans, warnings, validation.findings"):
+        page_report(report, None, "bogus", "scans", ("validation",))
+
+
+def test_a_near_miss_program_path_is_offered_first() -> None:
+    """With hundreds of programs, the matching protocol name must lead the choices."""
+    from siemens_protocol.mcp_server import CHOICE_LIMIT, ToolError, select_program
+
+    rows = [(("Root", f"Exam{i}", f"Protocol{i}"), object()) for i in range(CHOICE_LIMIT + 5)]
+    with pytest.raises(ToolError) as caught:
+        select_program(None, ["Root", "Wrong", f"Protocol{CHOICE_LIMIT + 3}"], rows)
+    message = str(caught.value)
+    assert message.index(f"Protocol{CHOICE_LIMIT + 3}") < message.index("Protocol0")
+    assert "5 more" in message
+
+
+def test_patch_refuses_folder_only_selection() -> None:
+    """Region, exam or protocol alone would edit every scan beneath them."""
+    from siemens_protocol.analysis.query import Query
+    from siemens_protocol.mcp_server import ToolError, patch_selection
+
+    with pytest.raises(ToolError, match="whole folders"):
+        patch_selection(Query(protocol="Potpourri_P1"))
+    assert patch_selection(Query(scan="localizer")).scan == "localizer"
+
+
+def test_unexpected_errors_are_redacted_and_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """FastMCP forwards str(exc) of anything a tool lets escape, local paths included."""
+    from siemens_protocol import mcp_server
+
+    (tmp_path / "parsed.json").write_text(json.dumps({"scans": []}), encoding="utf-8")
+
+    def explode(document):
+        raise RuntimeError(f"cannot summarize {tmp_path}/parsed.json")
+
+    monkeypatch.setattr(mcp_server, "build_summary", explode)
+    server = mcp_server.create_server({"data": tmp_path})
+    protocol = {"file": {"root": "data", "path": "parsed.json"}}
+
+    async def check():
+        with pytest.raises(mcp_server.ToolError) as caught:
+            await server.call_tool("inspect_protocol", {"protocol": protocol, "view": "summary"})
+        assert str(tmp_path) not in str(caught.value)
+        assert "RuntimeError" in str(caught.value) and "data/parsed.json" in str(caught.value)
+
+    anyio.run(check)
+    assert any("unexpected tool failure" in record.message for record in caplog.records)
+
+
+@requires_exar
+def test_reads_are_cached_until_the_file_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paging must not re-read the archive, and a rewritten file must not be served stale."""
+    from siemens_protocol import mcp_server
+
+    source = tmp_path / "original.exar1"
+    shutil.copyfile(find_exar("Potpourri_P1.exar1"), source)
+    reads = []
+    real_read = mcp_server.read
+    monkeypatch.setattr(mcp_server, "read", lambda path: reads.append(path) or real_read(path))
+    server = mcp_server.create_server({"data": tmp_path})
+    file = {"root": "data", "path": source.name}
+
+    async def check():
+        _, listing = await server.call_tool("inspect_archive", {"file": file})
+        protocol = {"file": file, "program": listing["programs"]["items"][0]["path"]}
+        for offset in (0, 5, 10):
+            await server.call_tool(
+                "inspect_protocol", {"protocol": protocol, "page": {"offset": offset, "limit": 5}}
+            )
+        assert len(reads) == 1
+        stat = source.stat()
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        await server.call_tool("inspect_protocol", {"protocol": protocol})
+        assert len(reads) == 2
+
+    anyio.run(check)
+
+
+@requires_exar
+def test_cached_documents_are_private_copies(tmp_path: Path) -> None:
+    """A caller editing its document must not change what the next call sees."""
+    from siemens_protocol.mcp_server import FileRef, Inputs, ProtocolRef
+
+    shutil.copyfile(find_exar("Potpourri_P1.exar1"), tmp_path / "a.exar1")
+    inputs = Inputs({"data": tmp_path})
+    ref = ProtocolRef(file=FileRef(root="data", path="a.exar1"))
+    first = inputs.protocol(ref)
+    first["scans"][0]["name"] = "changed"
+    assert inputs.protocol(ref)["scans"][0]["name"] != "changed"
+
+
+@requires_exar
+def test_the_parameters_view_filters_by_section_and_name(tmp_path: Path) -> None:
+    """One scan prints hundreds of rows; an agent should not page through all of them."""
+    from siemens_protocol import mcp_server
+
+    shutil.copyfile(find_exar("Potpourri_P1.exar1"), tmp_path / "a.exar1")
+    server = mcp_server.create_server({"data": tmp_path})
+    protocol = {"file": {"root": "data", "path": "a.exar1"}, "scan": {"index": 1}}
+
+    async def view(**arguments) -> dict:
+        _, result = await server.call_tool(
+            "inspect_protocol", {"protocol": protocol, "view": "parameters", **arguments}
+        )
+        return result
+
+    async def check():
+        everything = await view(page={"limit": 100})
+        assert "flat" not in everything
+        routine = await view(sections=["routine"], page={"limit": 100})
+        assert 0 < routine["sections"]["total"] < everything["sections"]["total"]
+        assert {row["name"] for row in routine["sections"]["items"]} == {"Routine"}
+        named = await view(parameter="TR")
+        assert named["sections"]["items"]
+        assert all("tr" in row["parameter"].casefold() for row in named["sections"]["items"])
+        flat = await view(include_flat=True, collection="flat", page={"limit": 1})
+        assert flat["flat"]["total"] > 1 and len(flat["flat"]["items"]) == 1
+        with pytest.raises(mcp_server.ToolError, match="No section 'Nowhere'"):
+            await view(sections=["Nowhere"])
+        with pytest.raises(mcp_server.ToolError, match="parameters view"):
+            await server.call_tool(
+                "inspect_protocol",
+                {"protocol": {"file": protocol["file"]}, "view": "summary", "parameter": "TR"},
+            )
 
     anyio.run(check)

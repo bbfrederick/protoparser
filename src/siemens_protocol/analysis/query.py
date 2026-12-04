@@ -442,8 +442,14 @@ class Query:
         ValueError
             If the query fields or expression are invalid.
         """
-        if not isinstance(payload, Mapping) or set(payload) - set(cls.__dataclass_fields__):
-            raise ValueError("unknown query fields or query is not an object")
+        if not isinstance(payload, Mapping):
+            raise ValueError("a query must be a JSON object")
+        unknown = set(payload) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(
+                f"unknown query fields {sorted(unknown)}; use "
+                + ", ".join(cls.__dataclass_fields__)
+            )
         data = dict(payload)
         if "where" in data:
             data["where"] = expression_from_dict(data["where"])

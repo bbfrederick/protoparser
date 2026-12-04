@@ -2323,10 +2323,23 @@ JSON file or a custom check policy, supply its relative path explicitly.
    archives and completed observation records. Place copies of both files in
    an input root to make them available to the comparison.
 
-Collections accept a `page` object with `offset` and `limit`. Use each
-collection's `next_offset` for subsequent requests. The default page size is
-20 and the maximum is 100. Run the same query against stable inputs while
-paging.
+Every list in a result is returned as `{"items", "total", "next_offset"}`.
+`page` (`offset` and `limit`, default 20, at most 100) applies to the tool's
+main list -- scans, matches, findings, and so on -- and `collection` names a
+different one to page instead, such as `warnings` or
+`sent_validation.findings`. Other lists are returned up to 100 entries. The
+`parameters` view of `inspect_protocol` narrows one scan's rows with
+`sections` (a card such as `Geometry`, or a page such as `Geometry - Common`)
+and `parameter` (a name substring), and adds the flattened view only with
+`include_flat`. `inspect_archive` filters program and directory paths with
+`match`.
+
+The server keeps the two most recently read archives and eight protocol
+documents in memory, keyed by file path, modification time and size, so
+paging through a large export reads it once. A rewritten file is read again.
+Queries in `search_scans`, `lookup_glossary` and `patch` changes are typed in
+the tool schema, so a client can see the selector fields and the `where`
+grammar without this document.
 
 For XA60 writes, add `--output-dir /absolute/path/to/candidates` to the
 client arguments. Create the directory ahead of time, outside and separate

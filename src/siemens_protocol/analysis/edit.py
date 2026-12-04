@@ -618,7 +618,7 @@ class EditSession:
             "patch": {"query", "changes"},
         }
         if not isinstance(operation, Mapping) or operation.get("op") not in fields:
-            raise ValueError("unknown edit operation")
+            raise ValueError("unknown edit operation; use one of " + ", ".join(fields))
         op, data = operation["op"], dict(operation)
         if set(data) - (fields[op] | {"op"}):
             raise ValueError(f"unknown fields for {op}: {sorted(set(data) - fields[op] - {'op'})}")

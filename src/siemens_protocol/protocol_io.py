@@ -8,7 +8,30 @@ from .pipeline import ParseOptions, parse_document
 
 
 def load_export(path: str, version: str, *, need_flat: bool = True) -> dict:
-    """Read a PDF export or a JSON protocol document."""
+    """Read a PDF export or a parsed protocol JSON document.
+
+    Parameters
+    ----------
+    path : str
+        A ``.pdf`` printout or a ``.json`` document ``spt parse`` wrote.
+    version : str
+        PDF parser profile, or ``"auto"`` to detect it. Ignored for JSON.
+    need_flat : bool, optional
+        Require JSON scans to carry the flattened view. PDFs always do.
+
+    Returns
+    -------
+    dict
+        The protocol document, with a ``scans`` list.
+
+    Raises
+    ------
+    ValueError
+        If the JSON is archive JSON, is not a protocol document, or lacks the
+        flattened view when ``need_flat`` is set.
+    OSError
+        If the file cannot be read.
+    """
     if path.lower().endswith(".json"):
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
