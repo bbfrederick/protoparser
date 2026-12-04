@@ -194,6 +194,14 @@ must not be inferred from offline tests or the historical return files.
 - **Every failure goes through `execute`.** FastMCP forwards `str(exc)` of
   anything a handler lets escape, unredacted, so the last clause catches
   `Exception`, logs the traceback to stderr and returns a redacted message.
+- **The agent skills are package data, and the MCP one must name every
+  tool.** `src/siemens_protocol/skills/<name>/SKILL.md` ships in the wheel
+  and `spt skill install` copies it, so a new tool needs a mention there:
+  `test_the_mcp_skill_names_every_tool_the_server_offers` fails otherwise,
+  and caught `list_profiles` missing on its first run. Links inside a skill
+  must be absolute -- an installed copy has no repository around it. An
+  editable install reads the source tree, so only CI's wheel step proves
+  `package-data` still carries them.
 - **Handler bodies run on a worker thread, one at a time.** `execute` awaits
   `anyio.to_thread.run_sync` and the body takes the server's `threading.Lock`,
   because the read cache and review state are shared. Run inline, a 4 s

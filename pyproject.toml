@@ -71,6 +71,7 @@ siemens_protocol = [
     "analysis/policy/*.json",
     "analysis/sequences/*.json",
     "gui/static/*",
+    "skills/*/*",
     "py.typed",
 ]
 

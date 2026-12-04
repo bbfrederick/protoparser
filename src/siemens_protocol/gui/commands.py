@@ -1319,6 +1319,64 @@ def _versions_command() -> Command:
     )
 
 
+def _skill_commands() -> tuple[Command, ...]:
+    """Describe ``skill``'s two actions.
+
+    Returns
+    -------
+    tuple of Command
+        ``skill list`` and ``skill install``. Install offers a directory
+        rather than ``--project``, since the two are mutually exclusive and a
+        directory covers both.
+    """
+    from .. import skills
+
+    return (
+        Command(
+            name="skill-list",
+            group="Skills",
+            title="Bundled skills",
+            summary="List the Claude skills that ship with this package.",
+            argv=("skill", "list"),
+        ),
+        Command(
+            name="skill-install",
+            group="Skills",
+            title="Install skills",
+            summary=(
+                "Copy the bundled skills where Claude Code looks for them "
+                "(~/.claude/skills unless a directory is given)."
+            ),
+            argv=("skill", "install"),
+            fields=(
+                Field(
+                    name="names",
+                    kind="choice",
+                    label="Skill",
+                    help="Leave on 'all' to install every bundled skill.",
+                    default="",
+                    choices=("", *skills.available()),
+                ),
+                Field(
+                    name="dest",
+                    kind="path",
+                    label="Skills directory",
+                    help="Install here instead of ~/.claude/skills.",
+                    flag="--dest",
+                    picker="dir",
+                ),
+                Field(
+                    name="force",
+                    kind="flag",
+                    label="Overwrite a differing copy",
+                    help="Files added beside the skill are kept.",
+                    flag="--force",
+                ),
+            ),
+        ),
+    )
+
+
 def _query_command() -> Command:
     """Expose collection search through the common command form.
 
@@ -1699,6 +1757,7 @@ def command_specs() -> tuple[Command, ...]:
         _sequences_command(),
         *_vocab_commands(),
         _versions_command(),
+        *_skill_commands(),
     )
 
 

@@ -191,6 +191,15 @@ jobs:
       - run: python -m build --wheel
       - name: The wheel must be pure Python
         run: ls dist/ | grep -- '-py3-none-any\.whl$'
+      # An editable install reads skills from the source tree, so only a built
+      # wheel shows whether package-data still carries them to `spt skill`.
+      - name: The wheel must carry the agent skills
+        shell: bash
+        run: |
+          for skill in siemens-protocol siemens-protocol-mcp; do
+            unzip -l dist/*.whl | grep -q "siemens_protocol/skills/$skill/SKILL.md" \
+              || { echo "::error::wheel is missing the $skill skill"; exit 1; }
+          done
       # The build succeeds either way, so a version that lost its git history
       # would ship silently. A shallow checkout yields "0.1.dev1" with no
       # commit hash; anything derived from real history carries one, or is a

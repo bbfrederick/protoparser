@@ -252,6 +252,9 @@ folder layout below also gives the test harness a ground-truth label per file.
       ve11c.py
       xa30.py
       xa60.py
+    skills/             # agent skills shipped as package data; `spt skill install`
+      siemens-protocol/SKILL.md      # using the spt command line
+      siemens-protocol-mcp/SKILL.md  # driving the `spt mcp` server's tools
   examples/
     VB17A/*.pdf
     VE11C/*.pdf
@@ -259,10 +262,6 @@ folder layout below also gives the test harness a ground-truth label per file.
     XA60/*.pdf
   tests/
     test_*.py
-  skill/
-    SKILL.md            # lets Claude use the tool as a skill
-  skill-mcp/
-    SKILL.md            # how an agent drives the `spt mcp` server's tools
 ```
 
 ## Command line interface
@@ -344,13 +343,17 @@ exercise the scan splitter across a realistic run of scans.
 
 ## Skill packaging
 
-A `skill/SKILL.md` describes when to reach for the tool (any Siemens protocol
-PDF) and how to call the CLI, sitting next to the installed script. Once the
-skill is in the Claude skills directory, handing Claude a protocol PDF triggers
-the parser and returns the JSON.
+Two skills ship inside the package, under `src/siemens_protocol/skills/`,
+and `spt skill install` copies them into Claude Code's skills directory. They
+are package data rather than repository files so that the copy an agent reads
+always describes the installed version; rerunning the command after an upgrade
+refreshes it, and a copy someone edited is refused rather than overwritten
+unless `--force` is given. Links inside them are absolute, because an
+installed copy has no repository around it.
 
-`skill-mcp/SKILL.md` (`siemens-protocol-mcp`) is its counterpart for the MCP
-server: the tools document their own arguments, so the skill covers what a
+`siemens-protocol` describes when to reach for the tool (any Siemens protocol
+PDF or archive) and how to call the CLI. `siemens-protocol-mcp` is its
+counterpart for the MCP server: the tools document their own arguments, so the skill covers what a
 schema cannot -- the order to call them in, that results are paged windows,
 that a printout and an archive answer different questions, and that a writer
 refusal is reported rather than worked around.

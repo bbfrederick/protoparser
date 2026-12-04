@@ -9,7 +9,7 @@ The project aims to inspect acquisition order and copy links, search and compare
 scans across PDF and `.exar1` exports, discover parameter names, and write
 scanner-usable archives by copying protocols or combining donor scans with
 characterized UI edits. The CLI is `spt`; Python callers import
-`siemens_protocol`. See the [README](../README.md) for usage and current limits.
+`siemens_protocol`. See the [README](https://github.com/bbfrederick/protoparser/blob/main/README.md) for usage and current limits.
 
 PDF profiles support VB17A, VE11C, XA30 and XA60. XA60 is the supported editing
 target; older archive support needs representative fixtures. Mapping coverage,
@@ -67,7 +67,7 @@ Record observed console statuses as `runnable`, `greyed_out` or `not_tested`,
 preserving the checklist's scan identities and hashes. Compare the exact submitted
 archive with its initial re-export. Keep actual acquisition outcomes separate;
 `scanner_confirmed` does not certify acquisition success or image quality. See
-the [scanner trial guide](../docs/scanner_trial/README.md) for the procedure.
+the [scanner trial guide](https://github.com/bbfrederick/protoparser/blob/main/docs/scanner_trial/README.md) for the procedure.
 
 ## Running it
 

@@ -2288,6 +2288,26 @@ release-aware glossary support, runtime copy-link characterization, and genuine
 VE11C/XA30 archive fixtures. See [TODO.md](TODO.md) for the current priorities and
 the distinction between implemented features and outstanding validation.
 
+## Claude skills
+
+Two agent skills ship with the package: `siemens-protocol`, for working with
+the `spt` command line, and `siemens-protocol-mcp`, for driving the
+[MCP server](#local-mcp-server). Install them where Claude Code looks for
+skills:
+
+```bash
+spt skill list                  # what ships, with each skill's description
+spt skill install               # every skill, into ~/.claude/skills
+spt skill install --project     # into ./.claude/skills, for this project only
+spt skill install siemens-protocol-mcp --dest DIR
+```
+
+Rerun it after upgrading the package so the skills match the installed tools.
+An installed copy that differs from the shipped one -- someone edited it -- is
+left alone and reported; `--force` overwrites it, keeping any files added
+beside it. For the Claude apps, zip an installed skill's folder and upload it
+under Settings -> Capabilities -> Skills.
+
 ## Local MCP server
 
 Install the optional SDK with `pip install 'siemens-protocol[mcp]'`. From a
@@ -2306,10 +2326,16 @@ configuration, an example is
 }
 ```
 
-For Claude, the [`skill-mcp/`](skill-mcp/SKILL.md) skill teaches an agent
-to use these tools well -- call order, paging, printout versus archive, and
-the review-then-export flow. Copy the folder into your skills directory (for
-Claude Code, `~/.claude/skills/siemens-protocol-mcp/`).
+For Claude, the package ships a skill,
+[`siemens-protocol-mcp`](src/siemens_protocol/skills/siemens-protocol-mcp/SKILL.md),
+that teaches an agent to use these tools well -- call order, paging,
+printout versus archive, and the review-then-export flow. Install it with
+`spt skill install` (see [Claude skills](#claude-skills)). With Claude Code,
+registering the server is one command:
+
+```bash
+claude mcp add siemens-protocol -- "$(which spt)" mcp --root protocols=/absolute/path/to/protocols
+```
 
 Repeat `--root NAME=DIR` to expose additional input directories. Use
 operator-controlled directories and keep them stable while the client is

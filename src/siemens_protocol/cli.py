@@ -874,6 +874,39 @@ def build_parser() -> argparse.ArgumentParser:
     versions_cmd = sub.add_parser("versions", help="list the known version profiles")
     versions_cmd.set_defaults(command="versions")
 
+    skill_cmd = sub.add_parser(
+        "skill",
+        help="install the Claude skills that ship with this package",
+        description=(
+            "The package ships agent skills describing how to use it: "
+            "siemens-protocol for the spt command line and siemens-protocol-mcp "
+            "for the spt mcp server. Installing copies them where Claude Code "
+            "looks for skills, so they match the installed version. Run it "
+            "again after upgrading."
+        ),
+    )
+    skill_action = skill_cmd.add_subparsers(dest="skill_command", required=True)
+    skill_action.add_parser("list", help="list the bundled skills")
+    skill_install = skill_action.add_parser(
+        "install", help="copy bundled skills into a skills directory"
+    )
+    skill_install.add_argument(
+        "names", nargs="*", metavar="NAME", help="skills to install (default: all)"
+    )
+    skill_where = skill_install.add_mutually_exclusive_group()
+    skill_where.add_argument(
+        "--project",
+        action="store_true",
+        help="install into ./.claude/skills, for this project only "
+        "(default: ~/.claude/skills, for every project)",
+    )
+    skill_where.add_argument("--dest", metavar="DIR", help="install into this skills directory")
+    skill_install.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite an installed copy that differs (files you added beside it are kept)",
+    )
+
     gui_cmd = sub.add_parser(
         "gui",
         help="open the graphical front end in a browser",
@@ -1480,6 +1513,44 @@ def _list_versions() -> int:
         native = "native text" if profile.native_text_expected else "OCR expected"
         print(f"{name:8s} {native}")
     return 0
+
+
+def _run_skill(args: argparse.Namespace) -> int:
+    """List the bundled agent skills, or install them.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        ``skill_command`` (``list`` or ``install``) and, for ``install``,
+        ``names``, ``project``, ``dest`` and ``force``.
+
+    Returns
+    -------
+    int
+        ``0`` on success, ``1`` if any skill was unknown or not installed.
+    """
+    from pathlib import Path
+
+    from . import skills
+
+    if args.skill_command == "list":
+        for name in skills.available():
+            print(f"{name}\n    {skills.description(name)}")
+        return 0
+    if args.dest:
+        directory = Path(args.dest).expanduser()
+    else:
+        directory = skills.default_directory(Path.cwd() if args.project else None)
+    status = 0
+    for name in args.names or skills.available():
+        try:
+            outcome = skills.install(name, directory, force=args.force)
+        except (OSError, ValueError) as exc:
+            print(f"spt skill: {exc}", file=sys.stderr)
+            status = 1
+            continue
+        print(f"{outcome.status}: {outcome.name} -> {outcome.path}")
+    return status
 
 
 def _load_protocol(
@@ -3430,6 +3501,9 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "versions":
         return _list_versions()
+
+    if args.command == "skill":
+        return _run_skill(args)
 
     if args.command == "diffusion":
         return _run_diffusion(args)

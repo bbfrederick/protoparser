@@ -10,8 +10,12 @@ XA30, XA60) and XA `.exar1` archives -- from directories the operator exposed
 as named *roots*, and, if an output directory was configured, stages and
 exports edited XA60 archives. Its tools may appear prefixed, e.g.
 `mcp__siemens-protocol__inspect_archive`. If none are connected, the user
-needs to configure the server (README, "Local MCP server"); for shell use of
-the same package, the `siemens-protocol` skill covers the `spt` command line.
+needs to register the server with their client -- for Claude Code,
+`claude mcp add siemens-protocol -- spt mcp --root NAME=DIR` (add
+`--output-dir DIR` to allow edits); the
+[README](https://github.com/bbfrederick/protoparser/blob/main/README.md#local-mcp-server)
+covers other clients. For shell use of the same package, the
+`siemens-protocol` skill covers the `spt` command line.
 
 The tools describe their own arguments; this skill is about using them in the
 right order, reading results correctly, and not over-claiming.
@@ -35,7 +39,9 @@ reference:
  "program": ["Investigators", "Frederick", "Potpourri_P1"]}
 ```
 
-`program` is required when an archive holds several; a PDF needs none. Add
+`program` is required when an archive holds several; a PDF needs none. A
+PDF's release is detected; if a reading looks garbled, `list_profiles` names
+the parser profiles to pass as `release`. Add
 `"scan": {...}` to narrow to one scan. Scan names repeat (option scans,
 repeated runs), so after `inspect_protocol` with `view: "inventory"` prefer
 selecting by `index` (acquisition order) or, for archives, `step_index`
@@ -67,15 +73,17 @@ different values on different cards, which is worth reporting.
 **Printout or archive: they answer different questions.** A PDF is what the
 console displayed; an archive is what it stored. Cards are a feature of the
 printout, so when an archive is read, its card view is *reconstructed* from
-stored fields: it can never show a conflict, and it can show rows the
-printout leaves out. For example, a single-echo scan stores placeholder
-values for unused echoes, and the archive view shows them as `TE 2`..`TE 4`
-= `1`. So:
+stored fields: it can never show a conflict, and a setting no mapping
+decodes appears as the console stored it rather than as printed. On a CMRR
+BOLD scan, for example, the archive reads `SAR Assistant: 7100` and
+`Start measurements: 617` where the printout says `Off` and
+`Single Measurement`, and `True`/`False` where it says `On`/`Off`. So:
 
 - "Is anything printed inconsistently?" is a question about the **PDF** --
   use the printout when there is one, and say so if there is only an archive.
-- Read the echo count, multiband factor and similar from the controls that
-  state them, rather than inferring them from rows like those.
+- Don't report a bare code like `7100` as a setting's value. Give the
+  printout's reading when there is one, or say the archive stores an
+  undecoded code.
 - For stored values, sequence ownership, links and anything to edit, use the
   **archive**.
 
