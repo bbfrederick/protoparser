@@ -74,6 +74,7 @@ def _mapping_support(
                 "builds": list(m.builds),
                 "sequences": list(m.sequences),
                 "when": list(m.when) if m.when else None,
+                "at_least": list(m.at_least) if m.at_least else None,
                 "sign_from": m.sign_from,
                 "evidence": m.evidence,
             }

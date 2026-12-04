@@ -49,8 +49,8 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable
 from typing import Mapping as MappingType
 
 from ...exar import ascconv, geometry
@@ -161,6 +161,15 @@ class Mapping:
         thickness is the case: on a 2D acquisition ``dThickness`` is the slice,
         and on a 3D one it is the whole *slab*, so the two need separate
         entries selected by ``sKSpace.ucDimension``.
+    at_least : tuple of (str, int) or None
+        An ``(ASCCONV key, minimum)`` pair: the mapping applies only while that
+        assignment holds an integer no smaller than the minimum. Unlike
+        :attr:`when`, it does not choose between meanings of the field -- it
+        says whether the field is in use at all. ``TE 2`` is ``alTE[1]``
+        whatever the scan, but a single-echo scan stores a placeholder there
+        (one millisecond, or whatever the template held) and prints no
+        ``TE 2``; ``lContrasts`` is the echo count that decides it. An absent
+        assignment fails the gate.
     """
 
     label: str
@@ -179,6 +188,7 @@ class Mapping:
     bit: int | None = None
     builds: tuple[str, ...] = ()
     when: tuple[str, str] | None = None
+    at_least: tuple[str, int] | None = None
 
     @property
     def is_sequence_specific(self) -> bool:
@@ -230,10 +240,20 @@ MAPPINGS: tuple[Mapping, ...] = (
     # echo the printout names reproduces either case without having to know
     # which one applies. Verified by agreement rather than a controlled edit:
     # printed TE n equals alTE[n-1] on every comparable scan in the corpus.
+    #
+    # Each is gated on the echo count. The console keeps alTE[] slots beyond
+    # lContrasts filled -- 1000 on a single-echo CMRR BOLD, the template's
+    # old echo times elsewhere -- and the printout prints no row for them:
+    # over 678 scans paired between archives and their printouts, TE 2..TE 4
+    # are printed exactly when lContrasts >= n, the one exception being the
+    # six semi-LASER scans the entries below cover.
+    # The value cannot tell a placeholder apart, which is why the gate reads
+    # the count rather than the slot.
     Mapping(
         label="TE 2",
         ascconv_key="alTE[1]",
         scale=1000.0,
+        at_least=("lContrasts", 2),
         evidence="corpus agreement: 129 scans, printed TE 2 against alTE[1] at the "
         "precision the export prints.",
     ),
@@ -241,13 +261,36 @@ MAPPINGS: tuple[Mapping, ...] = (
         label="TE 3",
         ascconv_key="alTE[2]",
         scale=1000.0,
+        at_least=("lContrasts", 3),
         evidence="corpus agreement: 127 scans, printed TE 3 against alTE[2].",
     ),
     Mapping(
         label="TE 4",
         ascconv_key="alTE[3]",
         scale=1000.0,
+        at_least=("lContrasts", 4),
         evidence="corpus agreement: 126 scans, printed TE 4 against alTE[3].",
+    ),
+    # Deelchand's semi-LASER prints TE 1..TE 3 while storing one contrast:
+    # they are the parts of its single echo, not separate echoes, so the
+    # echo-count gate above would hide readings its printout really has.
+    # Scoped to the spelling the paired printouts run; the older
+    # svs_slaser_dkd copies all need conversion and none is printed.
+    Mapping(
+        label="TE 2",
+        ascconv_key="alTE[1]",
+        scale=1000.0,
+        sequences=("dkd_svs_sLASER",),
+        evidence="corpus agreement: 6 scans in 3 exports print TE 2 (11 or 12 ms) "
+        "against alTE[1] with lContrasts = 1.",
+    ),
+    Mapping(
+        label="TE 3",
+        ascconv_key="alTE[2]",
+        scale=1000.0,
+        sequences=("dkd_svs_sLASER",),
+        evidence="corpus agreement: 6 scans in 3 exports print TE 3 (10 ms) "
+        "against alTE[2] with lContrasts = 1.",
     ),
     Mapping(
         label="Flip Angle",
@@ -3168,9 +3211,41 @@ def applies_to(mapping: Mapping, protocol: Protocol) -> bool:
         return False
     if mapping.builds and ascconv.build_id(ascconv.sequence_stamp(protocol)) not in mapping.builds:
         return False
+    return gates_hold(mapping, lambda key: ascconv.read_ascconv(protocol.xprotocol, key))
+
+
+def gates_hold(mapping: Mapping, read: Callable[[str], str | None]) -> bool:
+    """Return whether a mapping's field-value gates hold for one protocol.
+
+    The two gates read other assignments of the same protocol --
+    :attr:`Mapping.when` an exact literal, :attr:`Mapping.at_least` a lower
+    bound -- and are separated from :func:`applies_to` so that a caller
+    holding the assignments as a table rather than as a protocol tests them
+    the same way.
+
+    Parameters
+    ----------
+    mapping : Mapping
+        The mapping to test.
+    read : callable
+        Takes an ASCCONV key and returns its literal, or ``None`` when the
+        protocol does not carry it.
+
+    Returns
+    -------
+    bool
+        ``True`` when every gate the mapping declares holds.
+    """
     if mapping.when is not None:
         key, expected = mapping.when
-        return ascconv.read_ascconv(protocol.xprotocol, key) == expected
+        if read(key) != expected:
+            return False
+    if mapping.at_least is not None:
+        key, minimum = mapping.at_least
+        literal = read(key)
+        stored = None if literal is None else _stored_int(literal)
+        if stored is None or stored < minimum:
+            return False
     return True
 
 
@@ -3408,7 +3483,9 @@ def label_for(key: str, sequence: str, build: str = "") -> str | None:
     report knows the sequence and build it was run on and nothing else. A
     mapping gated on another field's value (``when``) cannot be tested that
     way and is passed over, as is a flag bit: the word holds many labels and
-    naming one would misdescribe the rest.
+    naming one would misdescribe the rest. An ``at_least`` gate is not a
+    reason to pass one over: it says whether the field is in use, not what
+    it means, so ``alTE[1]`` is ``TE 2`` whatever the echo count.
 
     Parameters
     ----------
@@ -3537,6 +3614,23 @@ def resolve(protocol: Protocol, name: str) -> tuple[Mapping | None, str]:
             "read from a protocol and never written to one",
         )
     elsewhere = [m for m in MAPPINGS if m.label.strip().casefold() == wanted]
+    unused = [
+        m
+        for m in elsewhere
+        if m.at_least is not None and applies_to(replace(m, at_least=None), protocol)
+    ]
+    if unused:
+        # Named before the sequence and build reasons, which would blame the
+        # one thing that is right: the mapping fits this sequence, and the
+        # scan simply does not use the field.
+        key, minimum = unused[0].at_least or ("", 0)
+        held = ascconv.read_ascconv(protocol.xprotocol, key)
+        return (
+            None,
+            f"{name!r} is in use only while {key} is at least {minimum}, and this "
+            f"protocol holds {held if held is not None else 'none'}; the slot it is stored "
+            "in carries a placeholder the printout does not show",
+        )
     if elsewhere:
         runs = ascconv.sequence_of(protocol) or "an unnamed sequence"
         # Distinguish the two ways a mapping can be out of scope. Reporting a
