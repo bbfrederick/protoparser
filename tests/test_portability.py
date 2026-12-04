@@ -21,6 +21,7 @@ import io
 import ntpath
 import os
 import posixpath
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -529,6 +530,10 @@ def _whole_call(lines: list[str], start: int) -> str:
     return "".join(collected)
 
 
+# A quoted mode with a "b" in it -- "rb", "wb", "xb", "r+b" -- takes no encoding.
+BINARY_MODE = re.compile(r"""["'][rwxa+]*b[rwxa+]*["']""")
+
+
 def test_every_file_the_package_opens_declares_an_encoding() -> None:
     """No source file relies on the platform's default text encoding.
 
@@ -553,7 +558,7 @@ def test_every_file_the_package_opens_declares_an_encoding() -> None:
                 if "open(" not in line or any(known in line for known in NOT_FILE_OPENS):
                     continue
                 call = _whole_call(lines, number - 1)
-                if "encoding=" not in call and '"rb"' not in call:
+                if "encoding=" not in call and not BINARY_MODE.search(call):
                     offenders.append(f"{path}:{number}")
     assert offenders == []
 

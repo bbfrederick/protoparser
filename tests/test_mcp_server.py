@@ -201,6 +201,19 @@ def test_review_and_publish_archive(tmp_path: Path) -> None:
         for change in changes:
             review = await call(client, "review_archive_change", file=file, change=change)
             assert review["manifest"]["scanner_acceptance"] == "unobserved"
+            assert review["summary"]["valid"] is True
+            assert review["summary"]["structural_problems"] == 0
+            findings = await call(
+                client,
+                "inspect_review",
+                review_id=review["review_id"],
+                collection="serialized_semantic_validation.findings",
+            )
+            total = sum(review["summary"]["findings_by_severity"].values())
+            assert (
+                findings["manifest"]["serialized_semantic_validation"]["findings"]["total"]
+                == total
+            )
             filename = change["kind"] + ".exar1"
             occupied = output / "occupied.exar1"
             occupied.write_bytes(b"occupied")
@@ -213,6 +226,7 @@ def test_review_and_publish_archive(tmp_path: Path) -> None:
                 client, "export_archive", review_id=review["review_id"], filename=filename
             )
             assert published["sha256"] == review["sha256"]
+            assert published["summary"] == review["summary"]
             assert sha256((output / filename).read_bytes()).hexdigest() == review["sha256"]
             reused = await client.call_tool(
                 "export_archive", {"review_id": review["review_id"], "filename": "reused.exar1"}
@@ -302,6 +316,209 @@ def test_concurrent_exports_exclusively_claim_destination(
         archive = tmp_path / "candidate.exar1"
         assert sha256(archive.read_bytes()).hexdigest() == outcomes[0]["sha256"]
         assert len(list(staging.iterdir())) == 1
+
+    anyio.run(check)
+
+
+def _staged_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: dict):
+    """A server whose reviews stage fixed bytes and return ``manifest``."""
+    from siemens_protocol import mcp_server
+
+    staging = tmp_path / "stage"
+    staging.mkdir()
+
+    def stage_candidate(inputs, file, change, candidate):
+        candidate.write_bytes(b"reviewed bytes")
+        return manifest
+
+    monkeypatch.setattr(mcp_server, "stage_change", stage_candidate)
+    return mcp_server.create_server({}, tmp_path, staging)
+
+
+REVIEW_REQUEST = {
+    "file": {"root": "data", "path": "test.exar1"},
+    "change": {"kind": "extract", "programs": [["Protocol"]]},
+}
+
+
+def test_a_review_manifest_is_summarized_and_paged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large manifest arrives as counts plus one window, the rest via inspect_review."""
+    from siemens_protocol import mcp_server
+
+    findings = [{"severity": "warning", "message": f"w{i}"} for i in range(150)]
+    findings.append({"severity": "error", "message": "e"})
+    manifest = {
+        "operations": [{"op": "patch", "n": i} for i in range(30)],
+        "validation": [],
+        "semantic_validation": {"valid": True, "findings": findings[:3]},
+        "serialized_semantic_validation": {"valid": False, "findings": findings},
+        "scanner_acceptance": "unobserved",
+    }
+    server = _staged_review(tmp_path, monkeypatch, manifest)
+
+    async def check():
+        _, review = await server.call_tool(
+            "review_archive_change", {**REVIEW_REQUEST, "page": {"limit": 5}}
+        )
+        # The summary counts the serialized candidate, which is what would be exported.
+        assert review["summary"] == {
+            "valid": False,
+            "findings_by_severity": {"error": 1, "warning": 150},
+            "operations": 30,
+            "structural_problems": 0,
+            "scanner_acceptance": "unobserved",
+        }
+        operations = review["manifest"]["operations"]
+        assert (len(operations["items"]), operations["total"], operations["next_offset"]) == (
+            5,
+            30,
+            5,
+        )
+        side = review["manifest"]["serialized_semantic_validation"]["findings"]
+        assert len(side["items"]) == mcp_server.SIDE_LIMIT and side["total"] == 151
+
+        _, rest = await server.call_tool(
+            "inspect_review",
+            {
+                "review_id": review["review_id"],
+                "collection": "serialized_semantic_validation.findings",
+                "page": {"offset": 150},
+            },
+        )
+        assert rest["manifest"]["serialized_semantic_validation"]["findings"]["items"] == [
+            findings[150]
+        ]
+        assert rest["sha256"] == review["sha256"]
+        with pytest.raises(mcp_server.ToolError, match="Unknown collection"):
+            await server.call_tool(
+                "inspect_review", {"review_id": review["review_id"], "collection": "nope"}
+            )
+        _, published = await server.call_tool(
+            "export_archive", {"review_id": review["review_id"], "filename": "out.exar1"}
+        )
+        assert "manifest" not in published and published["summary"] == review["summary"]
+        with pytest.raises(mcp_server.ToolError, match="already exported"):
+            await server.call_tool("inspect_review", {"review_id": review["review_id"]})
+
+    anyio.run(check)
+
+
+def _refuse_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make hard links fail the way exFAT and many network shares do."""
+    from siemens_protocol import publish
+
+    def refuse(source, target):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(publish.os, "link", refuse)
+
+
+def test_claim_copies_exclusively_when_links_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from siemens_protocol import publish
+
+    _refuse_links(monkeypatch)
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"x" * (3 * publish.BLOCK + 7))
+    publish.claim(source, tmp_path / "copy.bin")
+    assert (tmp_path / "copy.bin").read_bytes() == source.read_bytes()
+    assert (tmp_path / "copy.bin").stat().st_nlink == 1
+
+    occupied = tmp_path / "occupied.bin"
+    occupied.write_bytes(b"theirs")
+    with pytest.raises(FileExistsError):
+        publish.claim(source, occupied)
+    assert occupied.read_bytes() == b"theirs"
+
+    def fail_midway(stream, sink, length):
+        sink.write(stream.read(10))
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(publish.shutil, "copyfileobj", fail_midway)
+    with pytest.raises(OSError, match="No space"):
+        publish.claim(source, tmp_path / "partial.bin")
+    assert not (tmp_path / "partial.bin").exists()
+    assert source.exists()
+
+
+def test_export_falls_back_to_a_copy_where_links_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from siemens_protocol import mcp_server
+
+    server = _staged_review(tmp_path, monkeypatch, {"scanner_acceptance": "unobserved"})
+    _refuse_links(monkeypatch)
+
+    async def check():
+        _, review = await server.call_tool("review_archive_change", REVIEW_REQUEST)
+        (tmp_path / "occupied.exar1").write_bytes(b"theirs")
+        with pytest.raises(mcp_server.ToolError, match="already exists"):
+            await server.call_tool(
+                "export_archive", {"review_id": review["review_id"], "filename": "occupied.exar1"}
+            )
+        assert (tmp_path / "occupied.exar1").read_bytes() == b"theirs"
+        _, published = await server.call_tool(
+            "export_archive", {"review_id": review["review_id"], "filename": "out.exar1"}
+        )
+        out = tmp_path / "out.exar1"
+        assert published["sha256"] == review["sha256"] == sha256(out.read_bytes()).hexdigest()
+        assert not list((tmp_path / "stage").iterdir())
+
+    anyio.run(check)
+
+
+def test_slow_tools_leave_the_event_loop_free_and_run_one_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blocking body used to stall pings and cancellations for its whole duration."""
+    import threading
+    import time
+
+    from siemens_protocol import mcp_server
+
+    running, overlaps = [], []
+    guard = threading.Lock()
+
+    def slow_summary(document):
+        with guard:
+            running.append(1)
+            overlaps.append(len(running))
+        time.sleep(0.5)
+        with guard:
+            running.pop()
+        raise ValueError("done")
+
+    (tmp_path / "parsed.json").write_text(json.dumps({"scans": []}), encoding="utf-8")
+    monkeypatch.setattr(mcp_server, "build_summary", slow_summary)
+    server = mcp_server.create_server({"data": tmp_path})
+    arguments = {"protocol": {"file": {"root": "data", "path": "parsed.json"}}, "view": "summary"}
+
+    async def check():
+        ticks = 0
+        finished = anyio.Event()
+
+        async def tick():
+            nonlocal ticks
+            while not finished.is_set():
+                ticks += 1
+                await anyio.sleep(0.02)
+
+        async def slow():
+            with pytest.raises(mcp_server.ToolError, match="done"):
+                await server.call_tool("inspect_protocol", arguments)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(tick)
+            async with anyio.create_task_group() as calls:
+                calls.start_soon(slow)
+                calls.start_soon(slow)
+            finished.set()
+        # Two half-second bodies, serialized: about fifty ticks if the loop is free.
+        assert ticks >= 20
+        assert overlaps == [1, 1]
 
     anyio.run(check)
 

@@ -194,6 +194,22 @@ must not be inferred from offline tests or the historical return files.
 - **Every failure goes through `execute`.** FastMCP forwards `str(exc)` of
   anything a handler lets escape, unredacted, so the last clause catches
   `Exception`, logs the traceback to stderr and returns a redacted message.
+- **Handler bodies run on a worker thread, one at a time.** `execute` awaits
+  `anyio.to_thread.run_sync` and the body takes the server's `threading.Lock`,
+  because the read cache and review state are shared. Run inline, a 4 s
+  archive read stalled pings and cancellations for 4 s. The lock is a
+  `threading.Lock` taken in the worker, not an `anyio.Lock`, so it guards the
+  thing that actually races -- the synchronous body.
+- **A review returns a `summary` and a paged manifest; `inspect_review` pages
+  the rest.** The full manifest was ~15 KB for an 18-scan program. The summary
+  counts `serialized_semantic_validation`, since that is the exported bytes.
+- **Never publish with a bare `os.link`.** exFAT, FAT32 and many network
+  shares refuse hard links, and those are what archives travel to a scanner
+  on. `publish.claim` links where it can and otherwise copies into a file
+  opened `"xb"`, removing a partial copy; `EditSession.write`, the CLI report
+  writer and `export_archive` all go through it. The export re-hashes the
+  published file, since a copy, unlike a link, can differ from what was
+  reviewed.
 
 ### Run timings (`--debug-timings`)
 

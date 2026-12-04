@@ -18,6 +18,7 @@ import math
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass
@@ -27,13 +28,14 @@ from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Callable, Literal, TypeVar
 from uuid import uuid4
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from pymupdf import FileDataError
 
-from . import REGISTRY, paths
+from . import REGISTRY, paths, publish
 from .analysis import archive_view, glossary, roundtrip, validation
 from .analysis.diff import diff_protocols, diff_scans, resolve_sections
 from .analysis.edit import EditSession
@@ -98,6 +100,12 @@ value. Values with units are converted ("2 s" equals "2000 ms").
 Results page their main list: each list is {"items", "total", "next_offset"}.
 Pass page={"offset": next_offset} to continue and collection=NAME to page a
 different list. Other lists are returned up to 100 entries.
+
+Editing (when an output directory is configured): review_archive_change stages
+a candidate and returns a review_id, a "summary" (finding counts by severity)
+and a paged manifest; inspect_review pages the rest of it, e.g.
+collection="serialized_semantic_validation.findings"; export_archive publishes
+the exact reviewed bytes under a new name.
 
 Offline validation reports only the package's supported checks. Scanner
 acceptance needs scanner-return evidence (compare_scanner_return).
@@ -885,6 +893,61 @@ def digest_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+REVIEW_REPORTS = ("semantic_validation", "serialized_semantic_validation")
+
+
+def manifest_summary(manifest: dict) -> dict[str, Any]:
+    """Condense a review manifest to what decides whether to export it.
+
+    Parameters
+    ----------
+    manifest : dict
+        A patch, assembly or extraction manifest.
+
+    Returns
+    -------
+    dict
+        ``valid``, finding counts by severity from the serialized candidate's
+        semantic validation (the bytes that would be exported), the number of
+        operations and of structural problems, and scanner acceptance.
+    """
+    report = manifest.get("serialized_semantic_validation") or manifest.get(
+        "semantic_validation", {}
+    )
+    severities = Counter(finding["severity"] for finding in report.get("findings", []))
+    structural = manifest.get("validation", []) + manifest.get("serialized_validation", [])
+    return {
+        "valid": report.get("valid"),
+        "findings_by_severity": dict(sorted(severities.items())),
+        "operations": len(manifest.get("operations", [])),
+        "structural_problems": len(structural),
+        "scanner_acceptance": manifest.get("scanner_acceptance"),
+    }
+
+
+def page_manifest(manifest: dict, page: Page | None, collection: str | None) -> dict[str, Any]:
+    """Page one list of a review manifest and bound the rest.
+
+    Parameters
+    ----------
+    manifest : dict
+        A patch, assembly or extraction manifest.
+    page : Page or None
+        Window for the chosen list.
+    collection : str or None
+        The list to page, e.g. ``serialized_semantic_validation.findings``;
+        ``operations`` for an edit and ``programs`` for an extraction.
+
+    Returns
+    -------
+    dict
+        The manifest with every list wrapped as ``{items, total, next_offset}``.
+    """
+    default = "operations" if "operations" in manifest else "programs"
+    nested = tuple(key for key in REVIEW_REPORTS if key in manifest)
+    return page_report(manifest, page, collection, default, nested)
+
+
 EXPECTED_ERRORS = (ValueError, TypeError, KeyError, re.error, sqlite3.DatabaseError, FileDataError)
 
 Collection = Annotated[
@@ -963,11 +1026,29 @@ def create_server(
 
         return register
 
-    # Tool handlers are async with synchronous package calls and no suspension points.
-    # One request owns parser state, the read cache and review state at a time in this
-    # stdio process.
-    def execute(operation: Callable[[], dict]) -> dict:
-        """Run a handler body and turn every failure into a redacted ToolError.
+    # Package calls are synchronous and can take seconds, so they run on a worker
+    # thread to keep the event loop answering pings and cancellations. The lock keeps
+    # one body at a time, because the read cache and review state are shared.
+    busy = threading.Lock()
+
+    def guarded(operation: Callable[[], dict]) -> dict:
+        """Run a handler body under the server lock, redacting its result.
+
+        Parameters
+        ----------
+        operation : callable
+            The handler body.
+
+        Returns
+        -------
+        dict
+            Its result, with local directories redacted.
+        """
+        with busy:
+            return inputs.clean(operation())
+
+    async def execute(operation: Callable[[], dict]) -> dict:
+        """Run a handler body off the event loop and redact every failure.
 
         Parameters
         ----------
@@ -987,7 +1068,7 @@ def create_server(
             FastMCP would otherwise forward ``str(exc)`` unredacted.
         """
         try:
-            return inputs.clean(operation())
+            return await anyio.to_thread.run_sync(guarded, operation)
         except ToolError as exc:
             raise ToolError(inputs.clean(str(exc))) from None
         except EXPECTED_ERRORS as exc:
@@ -1033,7 +1114,7 @@ def create_server(
             files = [ref for name in names for ref in inputs.discover(name)]
             return {"roots": names, "files": page_items(files, page)}
 
-        return execute(listing)
+        return await execute(listing)
 
     @tool()
     async def list_profiles() -> dict[str, Any]:
@@ -1044,7 +1125,7 @@ def create_server(
         dict
             Each profile's name and whether it expects a native text layer.
         """
-        return execute(
+        return await execute(
             lambda: {
                 "profiles": [
                     {"name": name, "native_text_expected": REGISTRY.get(name).native_text_expected}
@@ -1109,7 +1190,7 @@ def create_server(
             }
             return page_report(report, page, collection, "programs")
 
-        return execute(inspect_body)
+        return await execute(inspect_body)
 
     @tool()
     async def inspect_protocol(
@@ -1223,7 +1304,7 @@ def create_server(
             report = parameter_view(scan, sections, parameter, include_flat)
             return page_report(report, page, collection, "sections")
 
-        return execute(inspect_body)
+        return await execute(inspect_body)
 
     @tool()
     async def search_scans(
@@ -1282,7 +1363,7 @@ def create_server(
                 "matches",
             )
 
-        return execute(search)
+        return await execute(search)
 
     @tool()
     async def lookup_glossary(
@@ -1339,7 +1420,7 @@ def create_server(
                 )
             return page_report(report.to_dict(), page, collection, "parameters")
 
-        return execute(lookup)
+        return await execute(lookup)
 
     @tool()
     async def compare_protocols(
@@ -1407,7 +1488,7 @@ def create_server(
             )
             return page_report(result.to_dict(), page, collection, "parameters")
 
-        return execute(compare)
+        return await execute(compare)
 
     @tool()
     async def compare_archives(
@@ -1459,7 +1540,7 @@ def create_server(
                 "programs": {**result, "items": rows},
             }
 
-        return execute(compare)
+        return await execute(compare)
 
     @tool()
     async def check_protocol(
@@ -1507,7 +1588,7 @@ def create_server(
             report = run_policy(document, rules, vocabulary).to_dict()
             return page_report(report, page, collection, "violations")
 
-        return execute(check)
+        return await execute(check)
 
     @tool()
     async def validate_archive(
@@ -1560,7 +1641,7 @@ def create_server(
                 report["observations"] = roundtrip.checklist(archive, selected)
             return page_report(report, page, collection, "findings")
 
-        return execute(validate_body)
+        return await execute(validate_body)
 
     @tool()
     async def compare_scanner_return(
@@ -1626,7 +1707,7 @@ def create_server(
             nested = ("sent_validation", "returned_validation")
             return page_report(report, page, collection, "changes", nested)
 
-        return execute(compare)
+        return await execute(compare)
 
     @tool()
     async def inspect_diffusion(
@@ -1670,7 +1751,7 @@ def create_server(
                 rows.append(row)
             return {"tables": {**result, "items": rows}}
 
-        return execute(inspect_body)
+        return await execute(inspect_body)
 
     def expire_reviews() -> None:
         """Drop reviews past their deadline and delete their staged files."""
@@ -1689,11 +1770,14 @@ def create_server(
                 PatchChange | AssemblyChange | ExtractChange,
                 Field(discriminator="kind", description="The edit, chosen by kind."),
             ],
+            collection: Collection = None,
+            page: PageArg = None,
         ) -> dict[str, Any]:
-            """Stage a validated XA60 candidate and return its manifest, SHA-256 and review ID.
+            """Stage a validated XA60 candidate and return its summary, manifest, SHA-256 and review ID.
 
             Nothing is published: pass the review ID to export_archive after
-            checking the manifest. The source archive is never modified.
+            checking the manifest, and to inspect_review to page through it.
+            The source archive is never modified.
 
             Parameters
             ----------
@@ -1701,11 +1785,15 @@ def create_server(
                 The source archive.
             change : PatchChange or AssemblyChange or ExtractChange
                 The edit.
+            collection : str or None
+                The manifest list to page; operations or programs if omitted.
+            page : Page or None
+                Window onto that list.
 
             Returns
             -------
             dict
-                Review ID, digest, manifest and seconds until expiry.
+                Review ID, digest, summary, paged manifest and seconds until expiry.
             """
 
             def review_change() -> dict:
@@ -1729,11 +1817,52 @@ def create_server(
                 return {
                     "review_id": review_id,
                     "sha256": digest,
-                    "manifest": manifest,
+                    "summary": manifest_summary(manifest),
+                    "manifest": page_manifest(manifest, page, collection),
                     "expires_in_seconds": REVIEW_SECONDS,
                 }
 
-            return execute(review_change)
+            return await execute(review_change)
+
+        @tool()
+        async def inspect_review(
+            review_id: Annotated[str, Field(description="From review_archive_change.")],
+            collection: Collection = None,
+            page: PageArg = None,
+        ) -> dict[str, Any]:
+            """Page through a staged candidate's manifest without changing anything.
+
+            Parameters
+            ----------
+            review_id : str
+                An unexpired, unexported review.
+            collection : str or None
+                The manifest list to page, e.g.
+                ``serialized_semantic_validation.findings``.
+            page : Page or None
+                Window onto that list.
+
+            Returns
+            -------
+            dict
+                Review ID, digest, summary, paged manifest and seconds until expiry.
+            """
+
+            def inspect_body() -> dict:
+                """Look the review up and page its manifest."""
+                expire_reviews()
+                review = reviews.get(review_id)
+                if review is None:
+                    raise ToolError("Review ID is unknown, expired, or already exported.")
+                return {
+                    "review_id": review_id,
+                    "sha256": review.digest,
+                    "summary": manifest_summary(review.manifest),
+                    "manifest": page_manifest(review.manifest, page, collection),
+                    "expires_in_seconds": max(0, round(review.expires - time.monotonic())),
+                }
+
+            return await execute(inspect_body)
 
         @tool(read_only=False)
         async def export_archive(
@@ -1754,11 +1883,11 @@ def create_server(
             Returns
             -------
             dict
-                The filename, digest and manifest.
+                The filename, digest and manifest summary.
             """
 
             def export() -> dict:
-                """Link the staged file into the output directory."""
+                """Claim the output name and verify the published bytes."""
                 expire_reviews()
                 review = reviews.get(review_id)
                 if review is None:
@@ -1768,19 +1897,28 @@ def create_server(
                     raise ToolError("Specify a new .exar1 basename.")
                 if digest_file(review.staged) != review.digest:
                     raise ToolError("The staged archive changed. Create a new review.")
+                published = output / target
                 try:
-                    os.link(review.staged, output / target)
+                    publish.claim(review.staged, published)
                 except FileExistsError:
                     raise ToolError("That output already exists. Choose a new filename.") from None
+                if digest_file(published) != review.digest:
+                    # Only reachable through the copy fallback; the name is ours to remove.
+                    published.unlink(missing_ok=True)
+                    raise ToolError("The exported copy did not match the review. Try again.")
                 del reviews[review_id]
                 # Publication already succeeded. The staging directory owns any leftover link.
                 try:
                     review.staged.unlink()
                 except OSError:
                     pass
-                return {"filename": filename, "sha256": review.digest, "manifest": review.manifest}
+                return {
+                    "filename": filename,
+                    "sha256": review.digest,
+                    "summary": manifest_summary(review.manifest),
+                }
 
-            return execute(export)
+            return await execute(export)
 
     return server
 

@@ -2337,6 +2337,8 @@ and `parameter` (a name substring), and adds the flattened view only with
 The server keeps the two most recently read archives and eight protocol
 documents in memory, keyed by file path, modification time and size, so
 paging through a large export reads it once. A rewritten file is read again.
+Tool calls run one at a time on a worker thread, so a long read does not stop
+the server answering pings or cancellations.
 Queries in `search_scans`, `lookup_glossary` and `patch` changes are typed in
 the tool schema, so a client can see the selector fields and the `where`
 grammar without this document.
@@ -2350,8 +2352,16 @@ parameter predicate. Assembly uses the [ordered operations](#editing-and-assembl
 with donor aliases mapped to MCP file references. Extraction takes a list of
 exact program paths.
 
-Check the manifest, then pass the returned `review_id` and a new `.exar1`
-basename to `export_archive`. The SHA-256 identifies the exact staged archive.
+Review returns a `summary` -- whether the candidate passed, its finding
+counts by severity, and the number of operations -- beside a paged manifest:
+the operations (or, for an extraction, the programs) are paged and every other
+list is bounded. Page the rest with `inspect_review`, naming a nested list as
+e.g. `collection: "serialized_semantic_validation.findings"`. Check it, then
+pass the `review_id` and a new `.exar1` basename to `export_archive`. The
+SHA-256 identifies the exact staged archive. The export is claimed with a hard
+link where the filesystem allows one, and otherwise copied into a file opened
+exclusively and checked against that SHA-256, so exFAT drives and network
+shares work too; an existing file is never replaced.
 Reviews expire after 30 minutes or when the server exits. Each successful
 export consumes its review. The MCP client controls human approval for
 export. Offline validation reports supported checks, and scanner acceptance

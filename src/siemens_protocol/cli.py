@@ -1197,6 +1197,8 @@ def _write_edit_manifest(path: str, text: str, force: bool) -> None:
     import tempfile
     from pathlib import Path
 
+    from . import publish
+
     destination = Path(path)
     descriptor, temporary = tempfile.mkstemp(
         prefix=f".{destination.name}.", dir=destination.parent
@@ -1207,7 +1209,7 @@ def _write_edit_manifest(path: str, text: str, force: bool) -> None:
         if force:
             os.replace(temporary, destination)
         else:
-            os.link(temporary, destination)
+            publish.claim(temporary, destination)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

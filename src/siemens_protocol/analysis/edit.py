@@ -17,7 +17,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .. import paths
+from .. import paths, publish
 from ..exar import edit as graph
 from ..exar import generate, read, validate
 from ..exar.archive import COPY_REFERENCE, COPY_REFERENCE_GROUPS, Archive, Instance, Step
@@ -832,8 +832,8 @@ class EditSession:
             if force:
                 os.replace(temporary, target)
             else:
-                # An exclusive hard link also closes the check/write race.
-                os.link(temporary, target)
+                # An exclusive claim also closes the check/write race.
+                publish.claim(temporary, target)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
