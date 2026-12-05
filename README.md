@@ -2310,10 +2310,85 @@ under Settings -> Capabilities -> Skills.
 
 ## Local MCP server
 
-Install the optional SDK with `pip install 'siemens-protocol[mcp]'`. From a
-source checkout, use `pip install '.[mcp]'`. Configure a stdio MCP client to
-launch the installed `spt` executable. For clients that use an `mcpServers`
-configuration, an example is
+`spt mcp` runs an [MCP](https://modelcontextprotocol.io) server, so an AI
+assistant such as Claude can read, search, compare and -- if you allow it --
+edit protocols in directories you choose. It speaks MCP over stdio: you do not
+start it and leave it running yourself. Your MCP client launches it as a
+subprocess when it connects and stops it when it disconnects, so setting it up
+means installing it once and telling the client how to start it.
+
+### 1. Install it with the `mcp` extra
+
+The server needs the optional MCP SDK, which a plain install leaves out. From
+a source checkout:
+
+```sh
+uv tool install '.[mcp]'        # or: pipx install '.[mcp]'
+```
+
+That is the recommended way, because the client starts `spt` itself, without
+activating any virtual environment, and a tool install puts the command
+somewhere that does not depend on one. Installing into a virtual environment
+works too -- `pip install -e '.[mcp]'` -- as long as the client is given the
+full path to the `spt` inside it (`.venv/bin/spt`, or `.venv\Scripts\spt.exe`
+on Windows). Either way, find the absolute path you will give the client:
+
+```sh
+which spt          # Windows: where spt
+```
+
+Without the extra, `spt mcp` stops at once with
+`Install siemens-protocol[mcp] to run spt mcp.`
+
+### 2. Decide what the server may see
+
+The server only ever opens files under the directories you name, each given
+under a short alias: `--root protocols=/data/protocols`. The alias is what the
+assistant sees and uses in place of the path. It may contain letters, digits,
+`_` and `-`. Repeat `--root` to expose several directories. Within each root the
+server finds PDF printouts and `.exar1` archives on its own. To read a parsed
+protocol JSON file or a custom check policy, the assistant has to be told its
+path relative to a root. Expose directories you control, and keep their
+contents stable while a client is connected.
+
+Without `--output-dir` the server is read-only: it has 12 tools and cannot
+write anything anywhere. Editing is covered in
+[step 6](#6-optional-allow-edits).
+
+### 3. Check that it starts
+
+```sh
+spt mcp --root protocols=/absolute/path/to/protocols < /dev/null
+```
+
+(On Windows, in `cmd`: `spt mcp --root protocols=C:\path\to\protocols < NUL`.)
+
+This checks the configuration without a client. Its input is empty, so the
+server starts and then exits at once. It prints nothing and exits with status
+0 when the configuration is valid. Otherwise it prints one line saying what is
+wrong, for example
+`spt mcp: [Errno 2] No such file or directory: '/absolute/path/to/protocols'`,
+or `spt mcp: Each --root must use NAME=DIR with a simple alias.` Leave off
+the `< /dev/null` and the command appears to hang. It has not: it is waiting
+for a client to send it messages. Press Ctrl-C to stop it.
+
+### 4. Register it with your client
+
+**Claude Code.** Use one command, with the absolute path from step 1:
+
+```bash
+claude mcp add siemens-protocol -- /absolute/path/to/spt mcp --root protocols=/absolute/path/to/protocols
+```
+
+Everything after `--` is the command Claude Code runs. Add `--scope user`
+before the name to make the server available in every project rather than
+only the current one. `claude mcp list` shows whether it connected.
+
+**Claude Desktop, and other clients configured with `mcpServers` JSON.** Add
+an entry to the client's configuration file. For Claude Desktop that file is
+`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows (Settings ->
+Developer -> Edit Config opens it):
 
 ```json
 {
@@ -2326,21 +2401,49 @@ configuration, an example is
 }
 ```
 
-For Claude, the package ships a skill,
+Each argument is its own string in `args`, so a second root is two more
+entries, `"--root", "archives=/other/dir"`. On Windows, write paths with
+forward slashes or doubled backslashes (`C:/data/protocols` or
+`C:\\data\\protocols`), since a single backslash is an escape in JSON.
+Restart the client after editing the file.
+
+Use absolute paths throughout. A client starts the server from a working
+directory of its own choosing, so a relative path, or a bare `spt` that is
+only on `PATH` in your shell, is the usual reason a server that ran in step 3
+fails to start from the client.
+
+### 5. Confirm it is connected
+
+In Claude Code, `/mcp` lists the server and its state. In Claude Desktop the
+server appears under the tools (connectors) menu. Then ask something that
+needs it -- "what protocol files can you see?" -- and the assistant should
+call `list_inputs` and answer with the files in your roots.
+
+If the server is listed as failed, run the exact command from the client
+configuration by hand with `< /dev/null`, as in step 3. Any error it prints is
+the reason. Claude Desktop also writes each server's stderr to a log:
+`~/Library/Logs/Claude/mcp-server-siemens-protocol.log` on macOS, and
+`%APPDATA%\Claude\logs\` on Windows.
+
+For Claude, the package also ships a skill,
 [`siemens-protocol-mcp`](src/siemens_protocol/skills/siemens-protocol-mcp/SKILL.md),
-that teaches an agent to use these tools well -- call order, paging,
+that teaches the assistant to use these tools well: call order, paging,
 printout versus archive, and the review-then-export flow. Install it with
-`spt skill install` (see [Claude skills](#claude-skills)). With Claude Code,
-registering the server is one command:
+`spt skill install`; see [Claude skills](#claude-skills).
 
-```bash
-claude mcp add siemens-protocol -- "$(which spt)" mcp --root protocols=/absolute/path/to/protocols
-```
+### 6. Optional: allow edits
 
-Repeat `--root NAME=DIR` to expose additional input directories. Use
-operator-controlled directories and keep them stable while the client is
-connected. The server discovers PDFs and archives. To read a parsed protocol
-JSON file or a custom check policy, supply its relative path explicitly.
+To let the assistant stage and export edited XA60 archives, add
+`--output-dir /absolute/path/to/candidates` to the arguments. Create that
+directory beforehand, outside every input root and with none inside it. The
+server refuses to start otherwise (`The output directory must be disjoint from
+the input roots.`). This adds three tools -- `review_archive_change`,
+`inspect_review` and `export_archive` -- and the server writes only new
+`.exar1` files there. It never modifies a source archive, and never replaces
+an existing file. How a review and an export work is described
+[below](#editing-through-the-server).
+
+### Using the tools
 
 1. Call `list_inputs` to get file references such as
    `{"root":"protocols","path":"Potpourri_P1.exar1"}`.
@@ -2374,12 +2477,12 @@ Queries in `search_scans`, `lookup_glossary` and `patch` changes are typed in
 the tool schema, so a client can see the selector fields and the `where`
 grammar without this document.
 
-For XA60 writes, add `--output-dir /absolute/path/to/candidates` to the
-client arguments. Create the directory ahead of time, outside and separate
-from every input root. This enables `review_archive_change` and
-`export_archive`. Review accepts a `change` object of kind `patch`,
-`assemble`, or `extract`. A patch requires an explicit scan selector or
-parameter predicate. Assembly uses the [ordered operations](#editing-and-assembling-xa60-archives)
+### Editing through the server
+
+With `--output-dir` set ([step 6](#6-optional-allow-edits)),
+`review_archive_change` accepts a `change` object of kind `patch`, `assemble`
+or `extract`. A patch requires an explicit scan selector or parameter
+predicate. Assembly uses the [ordered operations](#editing-and-assembling-xa60-archives)
 with donor aliases mapped to MCP file references. Extraction takes a list of
 exact program paths.
 
